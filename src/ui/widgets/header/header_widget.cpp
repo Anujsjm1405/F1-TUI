@@ -24,11 +24,20 @@ ftxui::Element HeaderWidget::render(const core::AppSnapshot& snapshot) const {
                                    snapshot.session.circuit_short_name.empty() ? snapshot.session.country_name
                                                                                : snapshot.session.circuit_short_name);
 
-    const auto status = snapshot.loading ? "syncing" : "live";
+    const char* status = "LIVE";
+    auto status_color = Color::Green;
+    if (snapshot.loading) {
+        status = "SYNCING";
+        status_color = Color::Yellow;
+    } else if (snapshot.is_historical) {
+        status = "HISTORICAL";
+        status_color = Color::CyanLight;
+    }
+
     return hbox({
                text("  " + title) | bold | color(Color::White),
                filler(),
-               text(fmt::format("{}  |  updated {}", status, updated)) | color(snapshot.loading ? Color::Yellow : Color::Green),
+               text(fmt::format("{}  |  updated {}", status, updated)) | bold | color(status_color),
            }) |
            borderRounded | bgcolor(Color::RGB(20, 24, 34));
 }

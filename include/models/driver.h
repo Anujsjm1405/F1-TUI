@@ -14,6 +14,7 @@ struct Driver {
     std::string team_colour;
     std::string country_code;
     std::optional<int> position;
+    std::optional<int> positions_gained;  // start position - current; >0 = gained places
     std::optional<double> gap_to_leader;
     std::optional<double> interval_to_ahead;
     std::optional<double> last_lap_seconds;

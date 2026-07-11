@@ -25,7 +25,8 @@ public:
     ApiClient& operator=(ApiClient&&) noexcept;
 
     [[nodiscard]] ApiResponse get(const std::string& endpoint,
-                                  const std::map<std::string, std::string>& query) const;
+                                  const std::map<std::string, std::string>& query,
+                                  std::optional<std::chrono::seconds> timeout_override = std::nullopt) const;
 
 private:
     [[nodiscard]] std::string build_url(const std::string& endpoint,

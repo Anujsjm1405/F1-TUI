@@ -52,7 +52,8 @@ ApiClient::ApiClient(ApiClient&&) noexcept = default;
 ApiClient& ApiClient::operator=(ApiClient&&) noexcept = default;
 
 ApiResponse ApiClient::get(const std::string& endpoint,
-                           const std::map<std::string, std::string>& query) const {
+                           const std::map<std::string, std::string>& query,
+                           std::optional<std::chrono::seconds> timeout_override) const {
     CurlHandle curl{curl_easy_init()};
     if (!curl) {
         throw std::runtime_error{"Failed to create libcurl easy handle"};
@@ -60,10 +61,11 @@ ApiResponse ApiClient::get(const std::string& endpoint,
 
     std::string response_body;
     const auto url = build_url(endpoint, query);
+    const auto timeout = timeout_override.value_or(timeout_);
 
     curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
     curl_easy_setopt(curl.get(), CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, static_cast<long>(timeout_.count()));
+    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, static_cast<long>(timeout.count()));
     curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, 5L);
     curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, write_body);
     curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &response_body);
@@ -76,6 +78,9 @@ ApiResponse ApiClient::get(const std::string& endpoint,
 
     long status_code = 0;
     curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &status_code);
+    if (status_code == 429) {
+        throw std::runtime_error{"OpenF1 rate limit hit (HTTP 429)"};
+    }
     if (status_code < 200 || status_code >= 300) {
         throw std::runtime_error{fmt::format("OpenF1 returned HTTP {}", status_code)};
     }
@@ -102,14 +107,18 @@ std::string ApiClient::build_url(const std::string& endpoint,
 
     bool first = true;
     for (const auto& [key, value] : query) {
+        char* escaped_key = curl_easy_escape(curl.get(), key.c_str(), static_cast<int>(key.size()));
         char* escaped = curl_easy_escape(curl.get(), value.c_str(), static_cast<int>(value.size()));
-        if (escaped == nullptr) {
-            throw std::runtime_error{"Failed to URL-encode query value"};
+        if (escaped_key == nullptr || escaped == nullptr) {
+            curl_free(escaped_key);
+            curl_free(escaped);
+            throw std::runtime_error{"Failed to URL-encode query parameter"};
         }
         url += first ? '?' : '&';
-        url += key;
+        url += escaped_key;  // comparison keys like "date>" need encoding too
         url += '=';
         url += escaped;
+        curl_free(escaped_key);
         curl_free(escaped);
         first = false;
     }

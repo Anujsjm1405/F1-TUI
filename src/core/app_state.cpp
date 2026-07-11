@@ -14,9 +14,10 @@ void AppState::replace(AppSnapshot snapshot) {
     snapshot_ = std::move(snapshot);
 }
 
-void AppState::set_error(std::string message) {
+void AppState::set_error(std::string message, int consecutive_failures) {
     const std::lock_guard lock{mutex_};
     snapshot_.error_message = std::move(message);
+    snapshot_.consecutive_failures = consecutive_failures;
     snapshot_.loading = false;
 }
 

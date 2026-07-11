@@ -101,16 +101,30 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         driver.country_code = optional_string(item, "country_code");
     }
 
+    // Position records are chronological; the first per driver is their start
+    // position and the last is their current position. The delta drives the
+    // race-start-relative movement arrows.
+    std::map<int, int> start_positions;
     for (const auto& item : parse_array(positions_json, "position")) {
         const auto driver_number = optional_number<int>(item, "driver_number");
         const auto position = optional_number<int>(item, "position");
         if (driver_number.has_value() && position.has_value()) {
             drivers[*driver_number].driver_number = *driver_number;
             drivers[*driver_number].position = *position;
+            start_positions.try_emplace(*driver_number, *position);
+        }
+    }
+    for (const auto& [driver_number, start] : start_positions) {
+        if (const auto current = drivers[driver_number].position) {
+            drivers[driver_number].positions_gained = start - *current;
         }
     }
 
-    std::map<int, models::Lap> latest_laps;
+    // Keep every lap (chronological) so the Analytics lap history has real data
+    // to scroll; track each driver's latest and best lap separately for the
+    // leaderboard and comparison panel.
+    std::vector<models::Lap> all_laps;
+    std::map<int, std::optional<double>> latest_lap_time;
     std::map<int, double> best_laps;
     for (const auto& item : parse_array(laps_json, "laps")) {
         const auto driver_number = optional_number<int>(item, "driver_number");
@@ -126,7 +140,8 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         lap.sector_3_seconds = optional_number<double>(item, "duration_sector_3");
         lap.lap_number = optional_number<int>(item, "lap_number");
         lap.recorded_at = optional_string(item, "date_start");
-        latest_laps[*driver_number] = lap;
+        all_laps.push_back(lap);
+        latest_lap_time[*driver_number] = lap.lap_duration_seconds;  // last in order wins
 
         if (lap.lap_duration_seconds.has_value() && *lap.lap_duration_seconds > 0.0) {
             auto best = best_laps.find(*driver_number);
@@ -136,9 +151,9 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         }
     }
 
-    for (const auto& [driver_number, lap] : latest_laps) {
+    for (const auto& [driver_number, last_time] : latest_lap_time) {
         drivers[driver_number].driver_number = driver_number;
-        drivers[driver_number].last_lap_seconds = lap.lap_duration_seconds;
+        drivers[driver_number].last_lap_seconds = last_time;
     }
 
     for (const auto& [driver_number, best_lap] : best_laps) {
@@ -212,52 +227,28 @@ core::AppSnapshot OpenF1Parser::parse_snapshot(const std::string& drivers_json,
         return left.position.value_or(999) < right.position.value_or(999);
     });
 
-    std::vector<models::Lap> laps;
-    laps.reserve(latest_laps.size());
-    for (const auto& [_, lap] : latest_laps) {
-        laps.push_back(lap);
-    }
-
-    models::Comparison comparison;
-    if (!leaderboard.empty()) {
-        comparison.primary_driver = leaderboard.front();
-        const auto lap = latest_laps.find(leaderboard.front().driver_number);
-        if (lap != latest_laps.end()) {
-            comparison.primary_lap = lap->second;
+    std::optional<double> session_best_lap;
+    for (const auto& [_, best] : best_laps) {
+        if (!session_best_lap.has_value() || best < *session_best_lap) {
+            session_best_lap = best;
         }
-    }
-    if (leaderboard.size() > 1U) {
-        comparison.secondary_driver = leaderboard.at(1);
-        const auto lap = latest_laps.find(leaderboard.at(1).driver_number);
-        if (lap != latest_laps.end()) {
-            comparison.secondary_lap = lap->second;
-        }
-    }
-    if (comparison.primary_driver.has_value() && comparison.secondary_driver.has_value() &&
-        comparison.primary_driver->last_lap_seconds.has_value() &&
-        comparison.secondary_driver->last_lap_seconds.has_value()) {
-        comparison.lap_delta_seconds = *comparison.secondary_driver->last_lap_seconds -
-                                       *comparison.primary_driver->last_lap_seconds;
     }
 
     return core::AppSnapshot{
         .leaderboard = std::move(leaderboard),
-        .laps = std::move(laps),
+        .laps = std::move(all_laps),
+        .session_best_lap_seconds = session_best_lap,
         .weather = weather,
         .session = session,
-        .comparison = comparison,
         .error_message = std::nullopt,
         .last_updated = std::chrono::system_clock::now(),
         .loading = false,
-        .current_tab = 0,
         .pit_stops = {},
         .driver_standings = {},
         .constructor_standings = {},
         .track_coordinates = {},
-        .historical_sessions = {},
-        .show_session_selector = false,
-        .selected_session_idx = 0,
-        .driver_laps = {}
+        .car_positions = {},
+        .historical_sessions = {}
     };
 }
 
@@ -304,6 +295,19 @@ std::vector<std::pair<float, float>> OpenF1Parser::parse_location(const std::str
         }
     }
     return coordinates;
+}
+
+std::map<int, std::pair<float, float>> OpenF1Parser::parse_car_positions(const std::string& location_json) const {
+    std::map<int, std::pair<float, float>> positions;
+    for (const auto& item : parse_array(location_json, "location")) {
+        const auto driver_number = optional_number<int>(item, "driver_number");
+        const auto x = optional_number<float>(item, "x");
+        const auto y = optional_number<float>(item, "y");
+        if (driver_number.has_value() && x.has_value() && y.has_value()) {
+            positions[*driver_number] = {*x, *y};  // chronological: last sample wins
+        }
+    }
+    return positions;
 }
 
 std::vector<models::Session> OpenF1Parser::parse_sessions(const std::string& sessions_json) const {
